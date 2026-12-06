@@ -9,16 +9,17 @@ can be selected instead; see [Choosing the SDK](#choosing-the-sdk). The SDK's re
 only for the InkPad Color 2, but the Era Color (PB700K3) is a B300 device too. B288 builds run
 on B300 devices, but the B300 SDK matches their firmware's libraries.
 
-Firmware **6.11** is supported with the **RK3566** SDK, for the 1030, the only device with
-6.11 that has an available SDK so far. Its builds target that device's processor and won't run
-on 6.10 devices. To check your firmware, go to Settings → Software → Version on the device.
+Firmware **6.11** is supported with the **RK3566** SDK, for the 1030. Its builds target that
+device's processor and won't run on 6.10 devices. SDKs for other devices and firmware can be
+added in `sdks.conf`; see [Where the SDKs come from](#where-the-sdks-come-from). To check your
+firmware, go to Settings → Software → Version on the device.
 
 ## Requirements
 
 - Linux with `git` and either `podman` or `docker`. podman is used if both are
   installed; run with `PB_ENGINE=docker` to use docker instead.
 - An X11 or XWayland display, to run the emulator
-- About 4 GB of disk space per SDK: each is a 600-800 MB download that unpacks to 3.3-4 GB
+- About 4-6 GB of disk space per SDK: each is a 0.6-1.3 GB download that unpacks to 3.3-4.2 GB
 
 Nothing else needs to be installed on the host. The compilers and libraries run in a
 container.
@@ -28,13 +29,14 @@ container.
 Clone the kit anywhere and put `pb.sh` on your PATH as `pb`:
 
 ```sh
-git clone --recurse-submodules https://github.com/cooperaj/pocketbook-kit.git
+git clone https://github.com/cooperaj/pocketbook-kit.git
 ln -s "$PWD/pocketbook-kit/pb.sh" ~/.local/bin/pb
-pb setup     # one-off: container image and SDK download (verified by SHA-256)
+pb setup     # one-off: container image, SDK and emulator files (verified by SHA-256)
 ```
 
-SDKs, the selected SDK and your device's files go in `~/.local/share/pocketbook-kit`
-(set `PB_HOME` to use another folder). Every app you build shares them.
+SDKs, the selected SDK, the emulator's files and your device's files go in
+`~/.local/share/pocketbook-kit` (set `PB_HOME` to use another folder). Every app you build
+shares them. The first `pb setup` adds `sdks.conf` there, the list of where they come from.
 
 ## Quick start
 
@@ -47,11 +49,14 @@ make arm               # cross-compile it -> build/my-app/B288-6.10/arm/my-app.a
 
 Run `pb` with no arguments to list all commands. They take the app's folder (any folder
 containing one `.pro` file) and default to the current folder. Builds go to `build/` in the
-current folder. The kit's own apps and the official examples build the same way:
+current folder. The kit's own apps and the official examples (from
+[Sean-on-Git/Pocketbook-SDK-Examples](https://github.com/Sean-on-Git/Pocketbook-SDK-Examples),
+a branch per SDK version) build the same way:
 
 ```sh
 pb run ~/pocketbook-kit/apps/hello-pocketbook
-pb run ~/pocketbook-kit/Pocketbook-SDK-Examples/orientation
+git clone -b 6.10 https://github.com/Sean-on-Git/Pocketbook-SDK-Examples.git
+pb run Pocketbook-SDK-Examples/orientation
 ```
 
 ### Keeping the kit with your app
@@ -74,28 +79,29 @@ working on the kit and an app together.
 |---|---|
 | `pb.sh` | The only script you need. It runs every build inside the container. |
 | `qmake/pocketbook.pri` | The qmake settings every app needs, for both the emulator and the device |
-| `container/Containerfile.<release>` | The image each SDK release runs in: Debian 12 (Bookworm) for 6.10, Debian 13 (Trixie) for 6.11 |
+| `container/Containerfile.<debian>` | The image SDKs run in: `bookworm` (Debian 12) for firmware 6.10, `trixie` (Debian 13) for 6.11 and later |
 | `apps/hello-pocketbook/` | The skeleton app that `pb new` copies |
 | `apps/device-export/` | Copies a device's screen config, theme and fonts for the emulator; see below |
 | `template/` | The Makefile and `.gitignore` that `pb new` adds |
-| `PocketBook-SDK/` | Submodule: official docs and Docker files, plus the `system/` folder (fonts, themes, config) the emulator needs |
-| `Pocketbook-SDK-Examples/` | Submodule pinned to the `6.10` branch: example apps |
+| `sdks.conf.example` | Where the SDKs and the emulator's files come from; the first `pb setup` copies it to `sdks.conf` |
 
 In `~/.local/share/pocketbook-kit`:
 
 | Path | What it is |
 |---|---|
-| `SDK-<sdk>/` | Toolchain, Qt6 and PocketBook libraries, e.g. `SDK-B288-6.10/`. Downloaded by `pb setup` from the [PocketBook-SDK releases](https://github.com/Sean-on-Git/PocketBook-SDK/releases). |
+| `sdks/<sdk>/` | Toolchain, Qt6 and PocketBook libraries, e.g. `sdks/B288-6.10/SDK-B288-6.10/`: the archive's own top folder. Downloaded by `pb setup` from where `sdks.conf` says. |
+| `system/` | The emulator's `system` folder (config, fonts, theme, keyboards), from the `system` line in `sdks.conf` |
 | `downloads/` | The SDK archives. Safe to delete after `setup`. |
+| `sdks.conf` | Where the SDKs and the emulator's files come from; see [Where the SDKs come from](#where-the-sdks-come-from) |
 | `device/` | Files from your own PocketBook, made by `pb device` |
 | `sdk` | The SDK chosen with `pb use` |
 
 ## Why a container?
 
 The SDK's prebuilt tools (qmake, the desktop Qt6 and `libinkview`) only work from the path
-they were built in: `/BUILD/SDK-<sdk>` for the 6.10 SDKs, e.g. `/BUILD/SDK-B288-6.10`, and
-`/BUILD/arm-buildroot-linux-gnueabihf_sdk-buildroot` for 6.11. They are also linked against
-one Debian release's libraries: Debian 12 for 6.10, Debian 13 for 6.11. `pb` mounts the SDK
+they were built in, the folder at the top of the SDK's archive in `/BUILD`, e.g.
+`/BUILD/SDK-B288-6.10`. They are also linked against one Debian release's libraries: Debian 12
+for 6.10, Debian 13 for 6.11 and later. `pb` mounts the SDK
 at that path inside a container of that release, with the kit at `/kit`, the app at `/src`
 and its build folder at `/out`. That works on any distro, and the paths compiled into the
 binaries stay valid.
@@ -105,7 +111,7 @@ binaries stay valid.
 - **PC build:** uses the desktop Qt6 in the SDK's `local/qt6`. `libinkview` draws a
   simulated device screen in an X11 window. Right-click inside it to choose a different
   device model. The emulator reads and writes settings in `./system`, so each PC build
-  gets its own copy of `PocketBook-SDK/system`. The 6.11 desktop Qt is built with OpenGL
+  gets its own copy of `system/` from `~/.local/share/pocketbook-kit`. The 6.11 desktop Qt is built with OpenGL
   ES, which the emulator can't provide, so `pb` runs apps with `QT_QUICK_BACKEND=software`,
   as the 6.10 one draws anyway.
 - **ARM build:** uses the ARM Qt6 in the SDK sysroot and its clang cross-compiler
@@ -227,8 +233,11 @@ isn't in the examples repo. If an app won't start on the device, check that firs
 ## Updating
 
 ```sh
-git pull && git submodule update --init
+git pull
 ```
+
+`pb setup` fetches the emulator's files again when the `system` line in `sdks.conf` changes.
+Compare `sdks.conf` with a newer `sdks.conf.example` for new SDKs or hashes.
 
 ## Choosing the SDK
 
@@ -239,19 +248,42 @@ pb setup             # download the selected SDK if needed
 PB_SDK=B288-6.10 pb arm   # or pick one for a single command
 ```
 
-Each SDK is unpacked into its own `SDK-<sdk>/` folder, and builds go into
-`build/<app>/<sdk>/`, so builds from different SDKs don't overwrite each other. To add another
-SDK, add its release tag, SHA-256 (shown on the GitHub release page), the folder at the top of
-its archive, where its usr tree is and its toolchain's name to the tables at the top of
-`pb.sh`. A new release also needs a `container/Containerfile.<release>` with the Debian
-release its tools were built on (the SDK's `PocketBook-SDK/docker/Dockerfile.<release>` says
-which) and the libraries they load (`ldd` on its `local/qt6/bin/qmake`, `local/lib/*.so` and
-`local/qt6/plugins/platforms/*.so` lists the missing ones).
+Each SDK is unpacked into its own `sdks/<sdk>/` folder, and builds go into
+`build/<app>/<sdk>/`, so builds from different SDKs don't overwrite each other.
+
+### Where the SDKs come from
+
+`~/.local/share/pocketbook-kit/sdks.conf` (`PB_SDKS_CONF` points at another file) lists them,
+one per line. The first `pb setup` copies it from the kit's `sdks.conf.example`, which has
+the SDKs published on GitHub. Add lines for others, or change a line to get that SDK from
+somewhere else:
+
+```
+# <name>     <url or path of its archive>                  [sha256=<hash>] [debian=<release>]
+B300-6.12    https://example.com/sdk/SDK-B300-6.12.tar.gz  sha256=a2b8ff6e…
+B300-6.10    ~/Downloads/SDK-B300-6.10.7z
+system       ~/src/pocketbook-sdk
+```
+
+- The name is what `pb use`, `PB_SDK` and the build folders use. Name an SDK
+  `<platform>-<firmware>`, as `pb_build.h`'s `PB_SDK` reports it to the app. The first SDK
+  is the default until `pb use` picks another.
+- The archive can be anything `bsdtar` unpacks (`.7z`, `.tar.gz`, ...), with one folder at
+  the top holding the SDK. That folder is where its tools expect to be in `/BUILD`, and the kit
+  finds the rest: `usr/local` and the toolchain's `usr/<triplet>/sysroot`.
+- The `system` line is the emulator's `system` folder: an archive, or a folder on disk, with
+  a `system/` folder (holding `config/global.cfg`) somewhere in it.
+- Without `sha256`, `pb setup` prints the archive's hash, to add to the line.
+- `debian` picks `container/Containerfile.<release>`. Without it, SDKs for firmware 6.10 and
+  earlier use `bookworm` and later ones `trixie`. An SDK built on another Debian release
+  needs a Containerfile for it, with the libraries its tools load (`ldd` on its
+  `local/qt6/bin/qmake`, `local/lib/*.so` and `local/qt6/plugins/platforms/*.so` lists the
+  missing ones).
 
 ## Credits
 
-The SDK, its documentation and the examples are PocketBook's, published by
+The SDK, the emulator's `system` folder and the examples are PocketBook's, published by
 [Sean-on-Git/PocketBook-SDK](https://github.com/Sean-on-Git/PocketBook-SDK) and
 [Sean-on-Git/Pocketbook-SDK-Examples](https://github.com/Sean-on-Git/Pocketbook-SDK-Examples).
-This kit doesn't include them: the examples and the emulator's `system/` folder come in as
-submodules, and `pb setup` downloads the SDK.
+This kit doesn't include them: `pb setup` downloads the SDK and the `system` folder from where
+`sdks.conf` says.

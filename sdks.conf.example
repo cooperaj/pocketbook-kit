@@ -1,0 +1,18 @@
+# Where pocketbook-kit gets its SDKs and the emulator's system folder. pb setup copies this to
+# ~/.local/share/pocketbook-kit/sdks.conf if there isn't one, and reads only that copy.
+#
+#   <name> <url, or path of an archive> [sha256=<hash>] [debian=<release>]
+#
+# The first SDK is the default until pb use picks another. See "More SDKs" in the README.
+
+# PocketBook's SDKs as published on https://github.com/Sean-on-Git/PocketBook-SDK/releases,
+# with each archive's SHA-256 from its release page. B288 covers most devices from Touch Lux 5
+# to InkPad X. B300 is listed for the InkPad Color 2, but the Era Color (PB700K3) is a B300
+# device too. RK3566 is the 1030, the only device with a 6.11 SDK there.
+B288-6.10    https://github.com/Sean-on-Git/PocketBook-SDK/releases/download/6.10/SDK-B288-6.10.7z    sha256=18405fb276535d53a4b70d2bbf4033313cded58da5002d563ccf7e1838440c0b
+B300-6.10    https://github.com/Sean-on-Git/PocketBook-SDK/releases/download/6.10/SDK-B300-6.10.7z    sha256=a201544dd7baa9aeef4d1afa420c2120bf250ff1da5c8dfdc47cd247ccb143b5
+RK3566-6.11  https://github.com/Sean-on-Git/PocketBook-SDK/releases/download/6.11/SDK-RK3566-6.11.7z  sha256=a92deed99dc3a09df48970467626b19467661795615ecd9307b3aac1382b4307
+
+# The emulator's system folder (config, fonts, theme, keyboards): an archive or a folder with a
+# system/ folder in it. This is the same repository at a fixed commit.
+system       https://github.com/Sean-on-Git/PocketBook-SDK/archive/715cda6f38a3ad2d93c91a4a0e8fac98e4606ac6.tar.gz  sha256=2295ec0e00883af9ae964945b4a000060c9256a72839517dd19b4f04c3bfaafa

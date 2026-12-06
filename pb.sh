@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build/run helper for PocketBook Qt apps (firmware 6.10 with the B288 or B300 SDK, or
-# 6.11 with the RK3566 SDK).
+# Build/run helper for PocketBook Qt apps, with the SDKs listed in sdks.conf (see below).
 #
-#   pb setup                 download the selected SDK and build the container image
+#   pb setup                 download the selected SDK and the emulator's system folder, and
+#                            build the container image
 #   pb new   <dir>           start a new app in <dir>, from the hello-pocketbook skeleton
 #   pb run   [app-dir]       build for PC and open it in the emulator window
 #   pb pc    [app-dir]       build for PC             -> build/<app>/<sdk>/pc/<app>.app
@@ -35,70 +35,133 @@
 # PB_ENV sets environment variables for the app in pb run, pb test and pb drive, as NAME=value
 # pairs separated by spaces (values can't contain spaces): PB_ENV="MYAPP_DEBUG=1" pb run
 #
-# SDKs, the selected SDK and the device files are kept in PB_HOME, by default
-# ~/.local/share/pocketbook-kit, and shared by every app. The SDK is B288-6.10 unless
-# pb use picked another; PB_SDK=<sdk> overrides it for one command. Uses podman if
-# installed, otherwise docker; set PB_ENGINE=docker to force docker.
+# SDKs, the selected SDK, the emulator's system folder and the device files are kept in
+# PB_HOME, by default ~/.local/share/pocketbook-kit, and shared by every app. The SDK is the
+# first in sdks.conf unless pb use picked another; PB_SDK=<sdk> overrides it for one command.
+# Uses podman if installed, otherwise docker; set PB_ENGINE=docker to force docker.
 #
-# The SDK's tools are hardcoded to a folder in /BUILD (/BUILD/SDK-<sdk> for 6.10) and need
-# the libraries of one Debian release (Bookworm for 6.10, Trixie for 6.11), so everything
-# runs in a container of that release with the SDK mounted there.
+# PB_HOME/sdks.conf (PB_SDKS_CONF=<file> to use another) says where the SDKs come from, one
+# per line; pb setup starts it from the kit's sdks.conf.example:
+#   <name> <url or path of its archive> [sha256=<hash>] [debian=<release>]
+# The line named system gives the emulator's system folder (config, fonts, theme, keyboards):
+# an archive or a folder with a system/ folder in it. Without sha256 setup prints the
+# archive's hash, for pinning it. debian is the container/Containerfile.<release> an SDK's
+# tools need; by default bookworm for firmware 6.10 and earlier, trixie after.
+#
+# The SDK's tools are hardcoded to the folder at the top of its archive, in /BUILD, and need
+# the libraries of one Debian release, so everything runs in a container of that release
+# with the SDK mounted there.
 set -euo pipefail
-
-# SDKs from https://github.com/Sean-on-Git/PocketBook-SDK/releases: release tag and
-# SHA-256 of the archive (shown on the release page). B288 covers most devices from
-# Touch Lux 5 to InkPad X. B300 is listed for the InkPad Color 2, but the Era Color
-# (PB700K3) is also a B300 device: its hwconfig reports PLATFORM_B300. RK3566 is the only
-# 6.11 SDK published so far, for the 1030. Firmware 6.11 also reached B288 devices (Era,
-# Verse Pro, InkPad 4 and others, October 2026), but there is no B288 or B300 6.11 SDK.
-declare -A SDK_RELEASE=([B288-6.10]=6.10 [B300-6.10]=6.10 [RK3566-6.11]=6.11)
-declare -A SDK_SHA256=(
-    [B288-6.10]=18405fb276535d53a4b70d2bbf4033313cded58da5002d563ccf7e1838440c0b
-    [B300-6.10]=a201544dd7baa9aeef4d1afa420c2120bf250ff1da5c8dfdc47cd247ccb143b5
-    [RK3566-6.11]=a92deed99dc3a09df48970467626b19467661795615ecd9307b3aac1382b4307
-)
-# How each SDK is laid out: the folder at the top of its archive, which is also where in
-# /BUILD its tools expect to be; where in that folder its usr tree is (local/ with the
-# desktop Qt and libinkview, and the toolchain); and the toolchain's name, for its sysroot.
-# The 6.11 SDK is a Buildroot SDK, with no usr/ folder of its own.
-declare -A SDK_TOP=(
-    [B288-6.10]=SDK-B288-6.10 [B300-6.10]=SDK-B300-6.10
-    [RK3566-6.11]=arm-buildroot-linux-gnueabihf_sdk-buildroot
-)
-declare -A SDK_USR=([B288-6.10]=/usr [B300-6.10]=/usr [RK3566-6.11]=)
-declare -A SDK_TRIPLET=(
-    [B288-6.10]=arm-obreey-linux-gnueabi [B300-6.10]=arm-obreey-linux-gnueabi
-    [RK3566-6.11]=arm-buildroot-linux-gnueabihf
-)
-DEFAULT_SDK=B288-6.10
 
 # The kit: the folder this script is in, also when it's run through a symlink on PATH
 KIT_DIR=$(dirname "$(realpath "$0")")
 PB_HOME=${PB_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/pocketbook-kit}
+SDKS_CONF=${PB_SDKS_CONF:-$PB_HOME/sdks.conf}
+SDKS_DIR=$PB_HOME/sdks
+SYSTEM_DIR=$PB_HOME/system
+# The system line it was set up from
+SYSTEM_SOURCE=$PB_HOME/system.source
 SDK_CHOICE_FILE=$PB_HOME/sdk
 DEVICE_DIR=$PB_HOME/device
 BUILD_ROOT=$(realpath -m "${PB_BUILD_DIR:-$PWD/build}")
 
-# The selected SDK: PB_SDK, else the one saved by pb use, else the default
-PB_SDK=${PB_SDK:-$(cat "$SDK_CHOICE_FILE" 2>/dev/null || echo $DEFAULT_SDK)}
-
 die() { echo "error: $*" >&2; exit 1; }
 
-[[ -n "${SDK_RELEASE[$PB_SDK]:-}" ]] ||
-    die "unknown SDK '$PB_SDK'; known: ${!SDK_RELEASE[*]}"
-SDK_NAME=SDK-$PB_SDK
-SDK_URL=https://github.com/Sean-on-Git/PocketBook-SDK/releases/download/${SDK_RELEASE[$PB_SDK]}/$SDK_NAME.7z
-# In the container: the SDK, its usr tree and its sysroot. On the host the SDK is in
-# $PB_HOME/$SDK_NAME, whatever its archive called it.
-SDK=/BUILD/${SDK_TOP[$PB_SDK]}
-SDK_USR_DIR=$SDK${SDK_USR[$PB_SDK]}
-SYSROOT=$SDK_USR_DIR/${SDK_TRIPLET[$PB_SDK]}/sysroot
-# One image per Debian release the SDKs need, built from container/Containerfile.<release>
-CONTAINERFILE=$KIT_DIR/container/Containerfile.${SDK_RELEASE[$PB_SDK]}
-IMAGE=pocketbook-sdk:${SDK_RELEASE[$PB_SDK]}
+if [[ ${1:-} == setup && ! -f $SDKS_CONF && -z ${PB_SDKS_CONF:-} ]]; then
+    mkdir -p "$PB_HOME"
+    cp "$KIT_DIR/sdks.conf.example" "$SDKS_CONF"
+    echo "Created $SDKS_CONF from the kit's sdks.conf.example"
+fi
 
-# Container paths: the kit at /kit, the SDK at /BUILD/SDK-<sdk>, the device files at
-# /device, and for app commands the app at /src and its build folder at /out
+# From sdks.conf: each SDK's archive, its hash if pinned and its Debian release if given, and
+# the same for the system folder (SDK_URL[system])
+declare -A SDK_URL=() SDK_SHA256=() SDK_DEBIAN=()
+KNOWN_SDKS=
+load_sdks_conf() {
+    [[ -f $SDKS_CONF ]] || return 0
+    local n=0 line fields name field
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$((n + 1))
+        read -ra fields <<< "${line%%#*}"
+        [[ ${#fields[@]} -gt 0 ]] || continue
+        name=${fields[0]}
+        [[ $name =~ ^[A-Za-z0-9._-]+$ && -n ${fields[1]:-} ]] ||
+            die "$SDKS_CONF:$n: expected <name> <url> [sha256=<hash>] [debian=<release>]"
+        [[ -z ${SDK_URL[$name]:-} ]] || die "$SDKS_CONF:$n: $name is already listed"
+        SDK_URL[$name]=${fields[1]}
+        SDK_SHA256[$name]=
+        SDK_DEBIAN[$name]=
+        [[ $name == system ]] || KNOWN_SDKS+="${KNOWN_SDKS:+ }$name"
+        for field in "${fields[@]:2}"; do
+            case $field in
+                sha256=*) [[ ${field#*=} =~ ^[0-9a-f]{64}$ ]] || die "$SDKS_CONF:$n: sha256 must be 64 hex digits"
+                          SDK_SHA256[$name]=${field#*=} ;;
+                debian=*) SDK_DEBIAN[$name]=${field#*=} ;;
+                *)        die "$SDKS_CONF:$n: unknown field '$field'" ;;
+            esac
+        done
+    done < "$SDKS_CONF"
+}
+load_sdks_conf
+
+# The selected SDK: PB_SDK, else the one saved by pb use, else the first in sdks.conf
+PB_SDK=${PB_SDK:-$(cat "$SDK_CHOICE_FILE" 2>/dev/null || echo "${KNOWN_SDKS%% *}")}
+
+# sdk_top <sdk>: the folder at the top of the SDK's archive, which it's unpacked into in
+# sdks/<sdk>/ and mounted as in /BUILD; fails if the SDK isn't set up
+sdk_top() {
+    local dirs=("$SDKS_DIR/$1"/*/)
+    [[ ${#dirs[@]} -eq 1 && -d ${dirs[0]}usr/local ]] && basename "${dirs[0]}"
+}
+
+# The Debian release of the SDK's container: from sdks.conf, else by its firmware version
+sdk_debian() {
+    local version=${PB_SDK##*-}
+    if [[ -n ${SDK_DEBIAN[$PB_SDK]:-} ]]; then
+        echo "${SDK_DEBIAN[$PB_SDK]}"
+    elif [[ $version =~ ^[0-9]+\.[0-9]+$ ]]; then
+        [[ $(printf '%s\n' "$version" 6.10 | sort -V | tail -1) == 6.10 ]] && echo bookworm || echo trixie
+    else
+        die "no firmware version in the name $PB_SDK; add debian=<release> to its line in $SDKS_CONF"
+    fi
+}
+
+# For every command that runs the container: checks the selected SDK and sets its image
+# and, once it's set up, its paths in the container: the SDK, its usr tree (local/ with the
+# desktop Qt and libinkview, and the toolchain; a Buildroot SDK's usr is a link to itself)
+# and the device's sysroot
+resolve_sdk() {
+    [[ -f $SDKS_CONF ]] || die "no $SDKS_CONF; pb setup starts one from the kit's sdks.conf.example"
+    [[ -n $PB_SDK && -n ${SDK_URL[$PB_SDK]:-} && $PB_SDK != system ]] ||
+        die "unknown SDK '$PB_SDK'; $SDKS_CONF lists: $KNOWN_SDKS"
+    DEBIAN=$(sdk_debian)
+    CONTAINERFILE=$KIT_DIR/container/Containerfile.$DEBIAN
+    [[ -f $CONTAINERFILE ]] || die "no container/Containerfile.$DEBIAN in the kit, for $PB_SDK"
+    IMAGE=pocketbook-sdk:$DEBIAN
+    SDK_TOP=$(sdk_top "$PB_SDK" || true)
+    SDK=/BUILD/$SDK_TOP
+    SDK_USR_DIR=$SDK/usr
+    SYSROOT=
+    if [[ -n $SDK_TOP ]]; then
+        local sysroots=("$SDKS_DIR/$PB_SDK/$SDK_TOP/usr/"*/sysroot)
+        [[ -d ${sysroots[0]} ]] || die "no toolchain sysroot in $SDKS_DIR/$PB_SDK/$SDK_TOP/usr"
+        SYSROOT=$SDK_USR_DIR/${sysroots[0]#"$SDKS_DIR/$PB_SDK/$SDK_TOP/usr/"}
+    fi
+
+    # The environment the PC build runs in. LD_LIBRARY_PATH covers .pro files with a wrong
+    # rpath (e.g. the browser-minimal example). The 6.11 desktop Qt is built with OpenGL ES,
+    # which the emulator's platform plugin can't give it, so Qt Quick would draw nothing:
+    # QT_QUICK_BACKEND=software draws as the 6.10 one does, which has no OpenGL. Then the
+    # app's own, from PB_ENV.
+    local user_env
+    read -ra user_env <<< "${PB_ENV:-}"
+    APP_ENV=(env LD_LIBRARY_PATH=$SDK_USR_DIR/local/lib FONTCONFIG_FILE=/out/pc/system/fonts.conf
+        QT_QUICK_BACKEND=software "${user_env[@]}")
+}
+
+# Container paths: the kit at /kit, the SDK at /BUILD/<its top folder>, the emulator's system
+# folder at /system, the device files at /device, and for app commands the app at /src and its
+# build folder at /out
 MOUNTS=()
 
 # Sets ENGINE (podman or docker; override with PB_ENGINE=...) and USER_ARGS, the
@@ -150,10 +213,11 @@ in_container() {
     fi
     ensure_image
     mkdir -p "$DEVICE_DIR"
-    local sdk_mount=()
-    [[ -d "$PB_HOME/$SDK_NAME" ]] && sdk_mount=(-v "$PB_HOME/$SDK_NAME:$SDK")
+    local sdk_mounts=()
+    [[ -n $SDK_TOP ]] && sdk_mounts+=(-v "$SDKS_DIR/$PB_SDK/$SDK_TOP:$SDK")
+    [[ -d $SYSTEM_DIR ]] && sdk_mounts+=(-v "$SYSTEM_DIR:/system:ro")
     $ENGINE run --rm "${tty[@]}" "${USER_ARGS[@]}" --security-opt label=disable \
-        -v "$KIT_DIR:/kit" -v "$DEVICE_DIR:/device" "${sdk_mount[@]}" "${MOUNTS[@]}" \
+        -v "$KIT_DIR:/kit" -v "$DEVICE_DIR:/device" "${sdk_mounts[@]}" "${MOUNTS[@]}" \
         -w "$workdir" "${x11[@]}" \
         -e PB_KIT=/kit \
         -e PB_SDK=$PB_SDK \
@@ -163,38 +227,93 @@ in_container() {
         -e PB_SDK_CFG=$SDK/config.cmake \
         -e FRSCSDK_DIR=$SDK_USR_DIR \
         -e PB_SYSROOT=$SYSROOT \
-        -e PB_SYSTEM_PATH=/kit/PocketBook-SDK/system \
+        -e PB_SYSTEM_PATH=/system \
         -e PB_DEVICE_DIR=/device \
         "$IMAGE" "$@"
 }
 
 require_sdk() {
-    [[ -d "$PB_HOME/$SDK_NAME${SDK_USR[$PB_SDK]}/local" ]] || die "$SDK_NAME not set up; run pb setup first"
-    [[ -d "$KIT_DIR/PocketBook-SDK/system" ]] ||
-        die "the kit's submodules are missing; run git submodule update --init in $KIT_DIR"
+    [[ -n $SDK_TOP ]] || die "$PB_SDK not set up; run pb setup first"
+}
+
+# The system line from sdks.conf, as recorded in SYSTEM_SOURCE
+system_source() {
+    echo "${SDK_URL[system]:-} ${SDK_SHA256[system]:-}"
+}
+
+# fetch <name>: gets an SDK, or with the name system the emulator's system folder, from
+# where sdks.conf says. Downloads its archive to downloads/, or takes a local archive (or for
+# system a folder), checks the hash and unpacks it into sdks/<sdk>/ or system/. In the
+# container, so the host needs only podman or docker.
+fetch() {
+    local name=$1 url=${SDK_URL[$1]}
+    local source=downloads/${url##*/}
+    MOUNTS=(-v "$PB_HOME:/data")
+    if [[ $url != *://* || $url == file://* ]]; then
+        local path=${url#file://}
+        path=${path/#\~/$HOME}
+        [[ -f $path || ($name == system && -d $path) ]] ||
+            die "no archive$([[ $name == system ]] && echo ' or folder') $path, for $name in $SDKS_CONF"
+        source=/source/${path##*/}
+        MOUNTS+=(-v "$(realpath "$path"):$source:ro")
+        url=
+    fi
+    mkdir -p "$PB_HOME/downloads" "$SDKS_DIR"
+    MOUNTS+=(-e "URL=$url" -e "SOURCE=$source" -e "SHA256=${SDK_SHA256[$name]}" -e "NAME=$name"
+        -e "CONF=$SDKS_CONF")
+    in_container /data bash -ec '
+        verified() { echo "$SHA256  $SOURCE" | sha256sum -c --status 2>/dev/null; }
+        if [ -n "$URL" ] && ! { [ -n "$SHA256" ] && verified || [ -z "$SHA256" ] && [ -f "$SOURCE" ]; }; then
+            curl -fL --retry 3 -o "$SOURCE.part" "$URL"
+            mv "$SOURCE.part" "$SOURCE"
+        fi
+        tmp=$NAME.tmp
+        fail() { echo "error: $*" >&2; rm -rf "$tmp"; exit 1; }
+        rm -rf "$tmp"
+        if [ -d "$SOURCE" ]; then
+            cp -r "$SOURCE" "$tmp"
+        else
+            if [ -n "$SHA256" ]; then
+                echo "$SHA256  $SOURCE" | sha256sum -c
+            else
+                sha=$(sha256sum "$SOURCE" | cut -d" " -f1)
+                echo "$SOURCE has SHA-256 $sha. Add sha256=$sha to the $NAME line in $CONF to check it next time."
+            fi
+            mkdir "$tmp"
+            bsdtar -xf "$SOURCE" -C "$tmp"
+        fi
+        if [ "$NAME" = system ]; then
+            # A system/ folder somewhere in it, or the folder itself
+            cfg=$(find "$tmp" -maxdepth 4 -path "*/system/config/global.cfg" | head -1)
+            [ -n "$cfg" ] || { [ -f "$tmp/config/global.cfg" ] && cfg=$tmp/config/global.cfg; } ||
+                fail "$SOURCE has no system/config/global.cfg"
+            rm -rf system.new && mv "${cfg%/config/global.cfg}" system.new
+            rm -rf "$tmp" system && mv system.new system
+        else
+            [ "$(ls -A "$tmp" | wc -l)" = 1 ] && [ -d "$tmp"/*/usr/local ] ||
+                fail "$SOURCE should hold one folder, an SDK with usr/local in it"
+            rm -rf "sdks/$NAME" && mv "$tmp" "sdks/$NAME"
+        fi'
+    if [[ $name == system ]]; then
+        system_source > "$SYSTEM_SOURCE"
+        echo "The emulator's system folder is ready in $SYSTEM_DIR"
+    else
+        echo "$name ready in $SDKS_DIR/$name (its archive in $PB_HOME/downloads can be deleted)"
+    fi
 }
 
 setup() {
-    [[ -d "$KIT_DIR/PocketBook-SDK/system" ]] || git -C "$KIT_DIR" submodule update --init
     ensure_image
-    mkdir -p "$PB_HOME"
-    if [[ -d "$PB_HOME/$SDK_NAME${SDK_USR[$PB_SDK]}/local" ]]; then
-        echo "$SDK_NAME already present in $PB_HOME"
+    [[ -n ${SDK_URL[system]:-} ]] || die "no system line in $SDKS_CONF; see the kit's sdks.conf.example"
+    if [[ -d $SYSTEM_DIR/config && $(cat "$SYSTEM_SOURCE" 2>/dev/null) == "$(system_source)" ]]; then
+        echo "The emulator's system folder is already set up in $SYSTEM_DIR"
     else
-        # Download, verify and extract inside the container so the host needs only git + podman/docker
-        MOUNTS=(-v "$PB_HOME:/data")
-        in_container /data bash -ec "
-            mkdir -p downloads
-            f=downloads/$SDK_NAME.7z
-            if ! echo '${SDK_SHA256[$PB_SDK]}  '\$f | sha256sum -c --status 2>/dev/null; then
-                curl -fL --retry 3 -o \$f.part $SDK_URL
-                mv \$f.part \$f
-            fi
-            echo '${SDK_SHA256[$PB_SDK]}  '\$f | sha256sum -c
-            rm -rf $SDK_NAME.tmp && mkdir $SDK_NAME.tmp
-            bsdtar -xf \$f -C $SDK_NAME.tmp
-            mv $SDK_NAME.tmp/${SDK_TOP[$PB_SDK]} $SDK_NAME && rmdir $SDK_NAME.tmp"
-        echo "SDK ready in $PB_HOME/$SDK_NAME (you can delete $PB_HOME/downloads to save about 600 MB)"
+        fetch system
+    fi
+    if [[ -n $SDK_TOP ]]; then
+        echo "$PB_SDK already set up in $SDKS_DIR/$PB_SDK"
+    else
+        fetch "$PB_SDK"
     fi
     if [[ ! -d "$DEVICE_DIR/system" ]]; then
         cat <<EOF
@@ -208,19 +327,21 @@ EOF
 }
 
 list_sdks() {
+    [[ -f $SDKS_CONF ]] || die "no $SDKS_CONF; pb setup starts one from the kit's sdks.conf.example"
     local sdk
-    for sdk in $(printf '%s\n' "${!SDK_RELEASE[@]}" | sort); do
+    for sdk in $KNOWN_SDKS; do
         printf '%s %-12s %s\n' "$([[ $sdk == "$PB_SDK" ]] && echo '*' || echo ' ')" "$sdk" \
-            "$([[ -d "$PB_HOME/SDK-$sdk${SDK_USR[$sdk]}/local" ]] && echo downloaded || echo 'not downloaded')"
+            "$(sdk_top "$sdk" >/dev/null && echo downloaded || echo 'not downloaded')"
     done
 }
 
 use_sdk() {
     local sdk=${1:-}
-    [[ -n $sdk && -n "${SDK_RELEASE[$sdk]:-}" ]] || die "usage: pb use <sdk>; known: ${!SDK_RELEASE[*]}"
+    [[ -n $sdk && $sdk != system && -n "${SDK_URL[$sdk]:-}" ]] ||
+        die "usage: pb use <sdk>; $SDKS_CONF lists: $KNOWN_SDKS"
     mkdir -p "$PB_HOME"
     echo "$sdk" > "$SDK_CHOICE_FILE"
-    echo "Using $sdk$([[ -d "$PB_HOME/SDK-$sdk${SDK_USR[$sdk]}/local" ]] || echo '; run pb setup to download it')"
+    echo "Using $sdk$(sdk_top "$sdk" >/dev/null || echo '; run pb setup to download it')"
 }
 
 # Sets APP_DIR (absolute), APP (target name), APP_VERSION and OUT_DIR (build/<app>/<sdk>), and
@@ -240,12 +361,13 @@ resolve_app() {
 
 build_pc() {
     require_sdk
+    [[ -d $SYSTEM_DIR/config ]] || die "the emulator's system folder isn't set up; run pb setup first"
     mkdir -p "$OUT_DIR/pc"
     in_container /out/pc bash -ec "
         $SDK_USR_DIR/local/qt6/bin/qmake PLATFORM=linux ${PB_QMAKE_ARGS:-} /src/$APP.pro
         make -j\$(nproc)
         # The emulator reads (and writes) config, fonts and themes in ./system;
-        # use a copy so the PocketBook-SDK submodule stays clean
+        # use a copy so the one in PB_HOME stays clean
         [ -d system ] || cp -r \$PB_SYSTEM_PATH system
         # Files exported from a real device by pb device (hardware config, theme, fonts)
         # make the emulator look like that device
@@ -276,16 +398,6 @@ build_arm() {
         $SYSROOT/usr/local/qt6/bin/qmake PLATFORM=arm ${PB_QMAKE_ARGS:-} /src/$APP.pro
         make -j\$(nproc)"
 }
-
-# The environment the PC build runs in. LD_LIBRARY_PATH covers .pro files with a wrong
-# rpath (e.g. the browser-minimal example). The 6.11 desktop Qt is built with OpenGL ES,
-# which the emulator's platform plugin can't give it, so Qt Quick would draw nothing:
-# QT_QUICK_BACKEND=software draws as the 6.10 one does, which has no OpenGL.
-APP_ENV=(env LD_LIBRARY_PATH=$SDK_USR_DIR/local/lib FONTCONFIG_FILE=/out/pc/system/fonts.conf
-    QT_QUICK_BACKEND=software)
-# The app's own, from PB_ENV
-read -ra USER_ENV <<< "${PB_ENV:-}"
-APP_ENV+=("${USER_ENV[@]}")
 
 run_pc() {
     in_container /out/pc "${APP_ENV[@]}" "./$APP.app"
@@ -348,6 +460,7 @@ device() {
 
 # The kit's own tools build into PB_HOME, not into the current folder
 device_tool() {
+    resolve_sdk
     BUILD_ROOT=$PB_HOME/build
     resolve_app "$KIT_DIR/apps/device-export"
 }
@@ -392,14 +505,15 @@ device_import() {
 }
 
 case "${1:-}" in
-    setup)  setup ;;
+    setup)  resolve_sdk; setup ;;
     new)    new_app "${2:-}" ;;
-    pc)     resolve_app "${2:-}"; build_pc ;;
-    run)    resolve_app "${2:-}"; build_pc; run_pc ;;
-    arm)    resolve_app "${2:-}"; build_arm ;;
-    test)   resolve_app "${2:-}"; build_pc; run_tests ;;
-    drive)  resolve_app "${2:-}"; build_pc; drive_pc "${@:3}" ;;
-    shell)  if [[ -n "${2:-}" ]]; then resolve_app "$2"; mkdir -p "$OUT_DIR"; in_container /src bash
+    pc)     resolve_sdk; resolve_app "${2:-}"; build_pc ;;
+    run)    resolve_sdk; resolve_app "${2:-}"; build_pc; run_pc ;;
+    arm)    resolve_sdk; resolve_app "${2:-}"; build_arm ;;
+    test)   resolve_sdk; resolve_app "${2:-}"; build_pc; run_tests ;;
+    drive)  resolve_sdk; resolve_app "${2:-}"; build_pc; drive_pc "${@:3}" ;;
+    shell)  resolve_sdk
+            if [[ -n "${2:-}" ]]; then resolve_app "$2"; mkdir -p "$OUT_DIR"; in_container /src bash
             else in_container /kit bash; fi ;;
     clean)  resolve_app "${2:-}"; rm -rf "${BUILD_ROOT:?}/${APP:?}" ;;
     sdks)   list_sdks ;;
