@@ -33,6 +33,7 @@
 #include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTextStream>
@@ -337,6 +338,7 @@ int main(int argc, char *argv[])
 {
     InitInkview(ACTIVETASK);
     setenv("QT_QPA_PLATFORM", "pocketbook2", true);
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
 
     QGuiApplication app(argc, argv);
     app.setFont(QFont(QString::fromUtf8(iv_get_default_font(FONT_FAMILY))));

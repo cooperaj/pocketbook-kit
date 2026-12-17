@@ -151,8 +151,9 @@ resolve_sdk() {
     # The environment the PC build runs in. LD_LIBRARY_PATH covers .pro files with a wrong
     # rpath (e.g. the browser-minimal example). The 6.11 desktop Qt is built with OpenGL ES,
     # which the emulator's platform plugin can't give it, so Qt Quick would draw nothing:
-    # QT_QUICK_BACKEND=software draws as the 6.10 one does, which has no OpenGL. Then the
-    # app's own, from PB_ENV.
+    # QT_QUICK_BACKEND=software draws as the 6.10 one does, which has no OpenGL, for apps
+    # that don't call QQuickWindow::setGraphicsApi themselves (the examples). Then the app's
+    # own, from PB_ENV.
     local user_env
     read -ra user_env <<< "${PB_ENV:-}"
     APP_ENV=(env LD_LIBRARY_PATH=$SDK_USR_DIR/local/lib FONTCONFIG_FILE=/out/pc/system/fonts.conf

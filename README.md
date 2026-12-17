@@ -111,9 +111,13 @@ binaries stay valid.
 - **PC build:** uses the desktop Qt6 in the SDK's `local/qt6`. `libinkview` draws a
   simulated device screen in an X11 window. Right-click inside it to choose a different
   device model. The emulator reads and writes settings in `./system`, so each PC build
-  gets its own copy of `system/` from `~/.local/share/pocketbook-kit`. The 6.11 desktop Qt is built with OpenGL
-  ES, which the emulator can't provide, so `pb` runs apps with `QT_QUICK_BACKEND=software`,
-  as the 6.10 one draws anyway.
+  gets its own copy of `system/` from `~/.local/share/pocketbook-kit`.
+- **Drawing:** Qt Quick draws in software. The 6.10 Qt has no OpenGL, and the 6.11 one is
+  built with OpenGL ES, which neither the emulator nor the device's platform plugin provides,
+  so a window would stay blank. The skeleton app calls
+  `QQuickWindow::setGraphicsApi(QSGRendererInterface::Software)` before creating its
+  `QGuiApplication`; `pb` also runs apps with `QT_QUICK_BACKEND=software`, for those that
+  don't.
 - **ARM build:** uses the ARM Qt6 in the SDK sysroot and its clang cross-compiler
   (`arm-obreey-linux-gnueabi` for 6.10, the Buildroot `arm-buildroot-linux-gnueabihf` for
   6.11).
@@ -227,8 +231,20 @@ The emulator ignores SIGTERM. It is stopped with the container when the script e
 Copy the `.app` file from `build/<app>/<sdk>/arm/` into the `applications/` folder on the
 device. It then shows up in the apps list.
 
-The official SDK readme also says to copy a `qt6.conf` file into `applications/`. That file
-isn't in the examples repo. If an app won't start on the device, check that first.
+The official SDK readme also says to copy a `qt6.conf` file into `applications/`. The kit's
+apps run on 6.10 devices without one. Qt reads it from the folder the app's binary is in, and
+the one in PocketBook's later examples points Qt at the firmware's own libraries, plugins and
+QML modules:
+
+```ini
+[Paths]
+Prefix=/ebrmain
+Libraries=lib
+LibraryExecutables=libexec
+Binaries=bin
+Plugins=plugins
+QmlImports=qml
+```
 
 ## Updating
 
